@@ -10,6 +10,7 @@ Weather command for [Jarvis](https://github.com/alexberardi/jarvis) using [Open-
 - City lookup via Open-Meteo geocoding
 - IP-based location fallback
 - Imperial or metric units
+- A **Weather** board tile: the temperature and conditions now, with today's high and low, for a place you pick or your default location (Jarvis Automation boards; needs jarvis-command-sdk 0.25.0 on the node, else the tile is simply not offered)
 
 ## Setup
 

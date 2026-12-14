@@ -1,6 +1,7 @@
 """Weather command using Open-Meteo API — free, no API key required."""
 
 import datetime
+import math
 import re
 from typing import Any
 
@@ -42,6 +43,12 @@ from jarvis_command_sdk import (
     PreRouteResult,
     RequestInformation,
 )
+
+# Board tiles came with SDK 0.25.0; on an older node the command works and offers no tile.
+try:
+    from jarvis_command_sdk import BoardTile, ValueTile
+except ImportError:  # pragma: no cover - older SDK
+    BoardTile = ValueTile = None
 
 try:
     from utils.date_util import extract_dates_from_datetimes, extract_date_from_datetime
@@ -186,6 +193,29 @@ def _summarize_hourly(
             "description": _wmo_description(code) if code is not None else "unknown",
         })
     return out
+
+
+def _wmo_icon(code: int, is_day: bool = True) -> str:
+    """A MaterialCommunityIcons name for a WMO code, for the board tile."""
+    if code in (0, 1):
+        return "weather-sunny" if is_day else "weather-night"
+    if code == 2:
+        return "weather-partly-cloudy" if is_day else "weather-night-partly-cloudy"
+    if code == 3:
+        return "weather-cloudy"
+    if code in (45, 48):
+        return "weather-fog"
+    if code in (66, 67):
+        return "weather-snowy-rainy"
+    if code in (65, 81, 82):
+        return "weather-pouring"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "weather-snowy"
+    if 51 <= code <= 80:
+        return "weather-rainy"
+    if code >= 95:
+        return "weather-lightning-rainy"
+    return "weather-cloudy"
 
 
 def _get_current_location() -> str | None:
@@ -345,6 +375,60 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
                 friendly_name="Default Location",
             ),
         ]
+
+    @property
+    def board_tiles(self) -> list:
+        if BoardTile is None:
+            return []
+        return [
+            BoardTile(
+                id="now",
+                title="Weather",
+                shape="value",
+                description="The temperature and conditions now, with today's high and low",
+                params=[
+                    JarvisParameter(
+                        "location", "string", required=False, default=None,
+                        description="A city (e.g. Miami,FL,US); empty uses the default location",
+                    ),
+                ],
+                refresh_seconds=1800,
+            ),
+        ]
+
+    def tile_data(self, tile_id: str, params: dict[str, Any], request_info: RequestInformation):
+        """The "now" tile: the temperature, the conditions and today's high and low."""
+        if tile_id != "now":
+            raise ValueError(f"Unknown tile {tile_id!r}")
+        city = (params.get("location") or "").strip() or self._storage.get_secret("OPENMETEO_LOCATION") or _get_current_location()
+        if not city:
+            raise ValueError("No location: set a default location in the package's settings")
+        lat, lon, display_name = _geocode(city)
+        api: dict[str, Any] = {
+            "latitude": lat,
+            "longitude": lon,
+            "timezone": "auto",
+            "forecast_days": 1,
+            "current": "temperature_2m,weather_code,is_day",
+            "daily": "temperature_2m_max,temperature_2m_min",
+        }
+        if (self._storage.get_secret("OPENMETEO_UNITS") or "imperial").lower() != "metric":
+            api["temperature_unit"] = "fahrenheit"
+        resp = httpx.get(_FORECAST_URL, params=api, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        cur, daily = data["current"], data.get("daily") or {}
+        code = int(cur["weather_code"])
+        hi, lo = (daily.get("temperature_2m_max") or [None])[0], (daily.get("temperature_2m_min") or [None])[0]
+        # Half up, as a thermometer reads: round() would show 60.5 as 60.
+        deg = lambda t: math.floor(t + 0.5)  # noqa: E731
+        detail = [f"H {deg(hi)} · L {deg(lo)}"] if hi is not None and lo is not None else []
+        return ValueTile(
+            value=f"{deg(cur['temperature_2m'])}°",
+            label=_wmo_description(code).capitalize(),
+            icon=_wmo_icon(code, bool(cur.get("is_day", 1))),
+            detail=" · ".join(detail + [display_name.split(",")[0]]),
+        )
 
     @property
     def critical_rules(self) -> list[str]:
