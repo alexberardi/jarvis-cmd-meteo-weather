@@ -380,6 +380,12 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
     def board_tiles(self) -> list:
         if BoardTile is None:
             return []
+        # The store's sample (SDK 0.26.0); an older SDK's BoardTile has no preview.
+        preview = {}
+        if "preview" in getattr(BoardTile, "__dataclass_fields__", {}):
+            preview["preview"] = ValueTile(
+                value="72°", label="Partly cloudy", icon="weather-partly-cloudy", detail="H 78 · L 61 · Boston",
+            )
         return [
             BoardTile(
                 id="now",
@@ -393,6 +399,7 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
                     ),
                 ],
                 refresh_seconds=1800,
+                **preview,
             ),
         ]
 

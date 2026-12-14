@@ -65,3 +65,10 @@ def test_no_location_is_the_tiles_error(cmd):
 ])
 def test_icons(code, day, icon):
     assert mod._wmo_icon(code, day) == icon
+
+
+def test_the_tile_has_a_preview_for_the_store(cmd):
+    if not hasattr(cmd, "get_tile_preview"):
+        pytest.skip("SDK before 0.26.0")
+    tile = cmd.get_board_tiles()["now"]
+    assert cmd.get_tile_preview(tile)["value"] == "72°"
