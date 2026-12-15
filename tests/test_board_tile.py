@@ -35,8 +35,10 @@ def cmd():
 
 def test_the_declaration_passes_the_sdk_check(cmd):
     tiles = cmd.get_board_tiles()
-    assert list(tiles) == ["now"]
+    assert list(tiles) == ["now", "next24"]
     assert tiles["now"].shape == "value"
+    assert tiles["next24"].shape == "chart"
+    assert cmd.get_tile_preview(tiles["next24"])["series"][0]["label"] == "Temperature"
 
 
 def test_tile_data_for_a_named_place(cmd):
@@ -72,3 +74,27 @@ def test_the_tile_has_a_preview_for_the_store(cmd):
         pytest.skip("SDK before 0.26.0")
     tile = cmd.get_board_tiles()["now"]
     assert cmd.get_tile_preview(tile)["value"] == "72°"
+
+
+HOURLY = {"hourly": {"time": [1797361200, 1797364800, 1797368400],
+                     "temperature_2m": [41.5, 40.2, None], "apparent_temperature": [37.0, 35.9, 35.1]}}
+
+
+def test_the_next24_chart(cmd):
+    with patch.object(mod.httpx, "get", side_effect=[_resp(GEO), _resp(HOURLY)]) as get:
+        tile = cmd.tile_data("next24", {"location": "Boston"}, MagicMock())
+    api = get.call_args_list[1].kwargs["params"]
+    assert api["forecast_hours"] == 24 and api["timeformat"] == "unixtime" and api["temperature_unit"] == "fahrenheit"
+    d = tile_data_to_dict(cmd.get_board_tiles()["next24"], tile, cmd.command_name, set())
+    assert d["kind"] == "line" and d["unit"] == "°F"
+    assert d["series"][0] == {"label": "Temperature",
+                              "points": [[1797361200000, 41.5], [1797364800000, 40.2], [1797368400000, None]]}
+    assert d["series"][1]["label"] == "Feels like"
+
+
+def test_the_next24_chart_in_celsius(cmd):
+    cmd._storage.get_secret.side_effect = lambda k: "metric" if k == "OPENMETEO_UNITS" else None
+    with patch.object(mod.httpx, "get", side_effect=[_resp(GEO), _resp(HOURLY)]) as get:
+        tile = cmd.tile_data("next24", {"location": "Boston"}, MagicMock())
+    assert "temperature_unit" not in get.call_args_list[1].kwargs["params"]
+    assert tile.unit == "°C"

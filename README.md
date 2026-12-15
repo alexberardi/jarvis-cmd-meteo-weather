@@ -11,6 +11,7 @@ Weather command for [Jarvis](https://github.com/alexberardi/jarvis) using [Open-
 - IP-based location fallback
 - Imperial or metric units
 - A **Weather** board tile: the temperature and conditions now, with today's high and low, for a place you pick or your default location (Jarvis Automation boards; needs jarvis-command-sdk 0.25.0 on the node, else the tile is simply not offered)
+- A **Next 24 hours** chart tile: the temperature and what it feels like, hour by hour (needs jarvis-command-sdk 0.30.0 on the node, else the tile is not offered)
 
 ## Setup
 
