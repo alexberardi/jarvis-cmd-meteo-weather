@@ -50,6 +50,12 @@ try:
 except ImportError:  # pragma: no cover - older SDK
     BoardTile = ValueTile = None
 
+# Chart tiles came with SDK 0.30.0; an older node offers only the "now" tile.
+try:
+    from jarvis_command_sdk import ChartSeries, ChartTile
+except ImportError:  # pragma: no cover - older SDK
+    ChartSeries = ChartTile = None
+
 try:
     from utils.date_util import extract_dates_from_datetimes, extract_date_from_datetime
 except ImportError:
@@ -216,6 +222,17 @@ def _wmo_icon(code: int, is_day: bool = True) -> str:
     if code >= 95:
         return "weather-lightning-rainy"
     return "weather-cloudy"
+
+
+def _sample_chart():
+    """The store's sample for the "next24" tile: a mild winter day, from a fixed date."""
+    start = datetime.datetime(2026, 12, 16, 12, tzinfo=datetime.timezone.utc)
+    hours = [start + datetime.timedelta(hours=h) for h in range(24)]
+    temp = [round(41 + 8 * math.sin((h - 3) / 24 * 2 * math.pi), 1) for h in range(24)]
+    return ChartTile(kind="line", unit="°F", series=[
+        ChartSeries("Temperature", list(zip(hours, temp))),
+        ChartSeries("Feels like", [(t, round(v - 4.5, 1)) for t, v in zip(hours, temp)]),
+    ])
 
 
 def _get_current_location() -> str | None:
@@ -386,7 +403,7 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
             preview["preview"] = ValueTile(
                 value="72°", label="Partly cloudy", icon="weather-partly-cloudy", detail="H 78 · L 61 · Boston",
             )
-        return [
+        tiles = [
             BoardTile(
                 id="now",
                 title="Weather",
@@ -402,15 +419,41 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
                 **preview,
             ),
         ]
+        if ChartTile is not None:
+            tiles.append(BoardTile(
+                id="next24",
+                title="Next 24 hours",
+                shape="chart",
+                description="The temperature and what it feels like, hour by hour, for the next day",
+                sizes=["wide", "large"],
+                params=[
+                    JarvisParameter(
+                        "location", "string", required=False, default=None,
+                        description="A city (e.g. Miami,FL,US); empty uses the default location",
+                    ),
+                ],
+                refresh_seconds=3600,
+                preview=_sample_chart(),
+            ))
+        return tiles
 
-    def tile_data(self, tile_id: str, params: dict[str, Any], request_info: RequestInformation):
-        """The "now" tile: the temperature, the conditions and today's high and low."""
-        if tile_id != "now":
-            raise ValueError(f"Unknown tile {tile_id!r}")
+    def _tile_place(self, params: dict[str, Any]) -> tuple[float, float, str]:
         city = (params.get("location") or "").strip() or self._storage.get_secret("OPENMETEO_LOCATION") or _get_current_location()
         if not city:
             raise ValueError("No location: set a default location in the package's settings")
-        lat, lon, display_name = _geocode(city)
+        return _geocode(city)
+
+    def _fahrenheit(self) -> bool:
+        return (self._storage.get_secret("OPENMETEO_UNITS") or "imperial").lower() != "metric"
+
+    def tile_data(self, tile_id: str, params: dict[str, Any], request_info: RequestInformation):
+        """The "now" tile (the temperature, the conditions, today's high and low) or the
+        "next24" chart (hourly temperature and feels-like)."""
+        if tile_id == "next24" and ChartTile is not None:
+            return self._next24(params)
+        if tile_id != "now":
+            raise ValueError(f"Unknown tile {tile_id!r}")
+        lat, lon, display_name = self._tile_place(params)
         api: dict[str, Any] = {
             "latitude": lat,
             "longitude": lon,
@@ -419,7 +462,7 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
             "current": "temperature_2m,weather_code,is_day",
             "daily": "temperature_2m_max,temperature_2m_min",
         }
-        if (self._storage.get_secret("OPENMETEO_UNITS") or "imperial").lower() != "metric":
+        if self._fahrenheit():
             api["temperature_unit"] = "fahrenheit"
         resp = httpx.get(_FORECAST_URL, params=api, timeout=10)
         resp.raise_for_status()
@@ -436,6 +479,28 @@ class OpenMeteoWeatherCommand(IJarvisCommand):
             icon=_wmo_icon(code, bool(cur.get("is_day", 1))),
             detail=" · ".join(detail + [display_name.split(",")[0]]),
         )
+
+    def _next24(self, params: dict[str, Any]):
+        lat, lon, _ = self._tile_place(params)
+        f = self._fahrenheit()
+        api: dict[str, Any] = {
+            "latitude": lat,
+            "longitude": lon,
+            "hourly": "temperature_2m,apparent_temperature",
+            "forecast_hours": 24,
+            "timeformat": "unixtime",
+        }
+        if f:
+            api["temperature_unit"] = "fahrenheit"
+        resp = httpx.get(_FORECAST_URL, params=api, timeout=10)
+        resp.raise_for_status()
+        hourly = resp.json().get("hourly") or {}
+        times = [datetime.datetime.fromtimestamp(t, datetime.timezone.utc) for t in hourly.get("time", [])]
+        series = [
+            ChartSeries(label, list(zip(times, hourly.get(key) or [None] * len(times))))
+            for label, key in (("Temperature", "temperature_2m"), ("Feels like", "apparent_temperature"))
+        ]
+        return ChartTile(kind="line", unit="°F" if f else "°C", series=series)
 
     @property
     def critical_rules(self) -> list[str]:
